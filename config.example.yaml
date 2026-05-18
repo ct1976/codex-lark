@@ -25,6 +25,12 @@ agent:
   ack_text: "收到，开始处理。"
   result_max_chars: 1800
   timeout_minutes: 20
+  session_dir: ".lark/agent-sessions"
+  history_turns: 6
+  memory_dir: ".lark/agent-memory"
+  memory_limit: 5
+  orchestrate: true
+  max_steps: 3
 
 # Local gateway settings for WebSocket long connections (recommended)
 gateway:
@@ -33,6 +39,10 @@ gateway:
   # Optional plain-text auto-reply template
   # Supported placeholders: {{text}}, {{chat_id}}, {{message_id}}, {{sender_open_id}}
   auto_reply_text: ""
+  # Directory used for delayed/scheduled tasks from chat messages
+  schedule_dir: ".lark/scheduled-tasks"
+  # How often the gateway checks whether scheduled tasks are due
+  schedule_poll_seconds: 15
 
 # Webhook settings for Feishu/Lark event subscriptions (optional)
 webhook:

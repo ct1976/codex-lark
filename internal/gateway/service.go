@@ -15,9 +15,11 @@ import (
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 	"github.com/yjwong/lark-cli/internal/agent"
+	"github.com/yjwong/lark-cli/internal/api"
 	"github.com/yjwong/lark-cli/internal/config"
 	"github.com/yjwong/lark-cli/internal/desktop"
 	"github.com/yjwong/lark-cli/internal/inbound"
+	"github.com/yjwong/lark-cli/internal/schedule"
 )
 
 // Config configures the local WebSocket gateway.
@@ -26,6 +28,8 @@ type Config struct {
 	AutoReplyText string
 	Agent         agent.Config
 	DesktopWorker bool
+	ScheduleDir   string
+	SchedulePoll  time.Duration
 }
 
 // Service receives Feishu/Lark events through the long-connection WebSocket SDK.
@@ -36,6 +40,8 @@ type Service struct {
 	agent   *agent.Runner
 	desktop *desktop.Queue
 	worker  *desktop.Worker
+	sched   *schedule.Queue
+	client  *api.Client
 }
 
 // New returns a WebSocket gateway service.
@@ -51,6 +57,8 @@ func New(cfg Config) *Service {
 		agent:   agent.NewRunner(cfg.Agent, logger),
 		desktop: desktop.DefaultQueue(),
 		worker:  desktop.NewWorker(desktop.DefaultQueue(), logger, desktop.WorkerConfig{}),
+		sched:   schedule.NewQueue(cfg.ScheduleDir),
+		client:  api.NewClient(),
 	}
 }
 
@@ -90,6 +98,10 @@ func (s *Service) Serve(ctx context.Context) error {
 			}
 		}()
 	}
+	if s.cfg.SchedulePoll <= 0 {
+		s.cfg.SchedulePoll = 15 * time.Second
+	}
+	go s.serveScheduledTasks(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -116,6 +128,24 @@ func (s *Service) handleMessageReceive(ctx context.Context, event *larkim.P2Mess
 		return err
 	}
 
+	if parsed, ok := schedule.ParseRequest(entry.MessageText, time.Now(), time.Local); ok {
+		mode := schedule.ModeAgent
+		if _, desktopOK := desktop.ExtractRequest(parsed.RequestText); desktopOK {
+			mode = schedule.ModeDesktop
+		}
+		task, err := s.sched.Enqueue(parsed.TriggerAt, mode, parsed.OriginalText, parsed.RequestText, schedule.ScheduledEvent{
+			MessageID:    entry.MessageID,
+			RootID:       entry.RootID,
+			ChatID:       entry.ChatID,
+			SenderOpenID: entry.SenderOpenID,
+			SenderUserID: entry.SenderUserID,
+		})
+		if err != nil {
+			return err
+		}
+		return s.reply(entry, schedule.DescribeTask(task))
+	}
+
 	if request, ok := desktop.ExtractRequest(entry.MessageText); ok {
 		task, err := s.desktop.Enqueue(entry, request)
 		if err != nil {
@@ -130,6 +160,68 @@ func (s *Service) handleMessageReceive(ctx context.Context, event *larkim.P2Mess
 
 	s.agent.Dispatch(entry)
 	return nil
+}
+
+func (s *Service) serveScheduledTasks(ctx context.Context) {
+	ticker := time.NewTicker(s.cfg.SchedulePoll)
+	defer ticker.Stop()
+
+	for {
+		if err := s.processScheduledTasks(); err != nil {
+			s.logger.Printf("scheduled task loop error: %v", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) processScheduledTasks() error {
+	for {
+		task, err := s.sched.PopDue(time.Now())
+		if err != nil {
+			return err
+		}
+		if task == nil {
+			return nil
+		}
+
+		entry := inbound.LoggedEvent{
+			MessageID:    task.MessageID,
+			RootID:       task.RootID,
+			ChatID:       task.ChatID,
+			SenderOpenID: task.SenderOpenID,
+			SenderUserID: task.SenderUserID,
+			SenderType:   "user",
+			MessageText:  task.RequestText,
+		}
+
+		if task.Mode == schedule.ModeDesktop {
+			queuedTask, err := s.desktop.Enqueue(entry, task.RequestText)
+			if err != nil {
+				if finishErr := s.sched.Fail(task, err.Error()); finishErr != nil {
+					s.logger.Printf("failed to mark scheduled desktop task %s as failed: %v", task.ID, finishErr)
+				}
+				continue
+			}
+			msg := fmt.Sprintf("定时任务已到时，桌面 GUI 任务已加入队列，任务号 %s。", queuedTask.ID)
+			if err := s.desktop.Reply(queuedTask, msg); err != nil {
+				s.logger.Printf("failed to acknowledge scheduled desktop task %s: %v", task.ID, err)
+			}
+			if err := s.sched.Complete(task, msg); err != nil {
+				s.logger.Printf("failed to complete scheduled desktop task %s: %v", task.ID, err)
+			}
+			continue
+		}
+
+		s.agent.DispatchScheduled(entry)
+		if err := s.sched.Complete(task, "dispatched to agent"); err != nil {
+			s.logger.Printf("failed to complete scheduled agent task %s: %v", task.ID, err)
+		}
+	}
 }
 
 func (s *Service) handleMessageRead(ctx context.Context, event *larkim.P2MessageReadV1) error {
@@ -195,6 +287,24 @@ func stringValue(v *string) string {
 	return *v
 }
 
+func (s *Service) reply(entry inbound.LoggedEvent, text string) error {
+	content, err := buildTextContent(text)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.ReplyMessage(entry.MessageID, "text", content, entry.RootID, true)
+	return err
+}
+
+func buildTextContent(text string) (string, error) {
+	payload := map[string]string{"text": strings.TrimSpace(text)}
+	content, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return string(content), nil
+}
+
 // DefaultAgentConfig builds the Codex agent config from environment and config files.
 func DefaultAgentConfig() agent.Config {
 	timeoutMinutes := config.GetAgentTimeoutMinutes()
@@ -209,5 +319,11 @@ func DefaultAgentConfig() agent.Config {
 		AckText:        config.GetAgentAckText(),
 		ResultMaxChars: config.GetAgentResultMaxChars(),
 		Timeout:        time.Duration(timeoutMinutes) * time.Minute,
+		SessionDir:     config.GetAgentSessionDir(),
+		HistoryTurns:   config.GetAgentHistoryTurns(),
+		MemoryDir:      config.GetAgentMemoryDir(),
+		MemoryLimit:    config.GetAgentMemoryLimit(),
+		Orchestrate:    config.GetAgentOrchestrate(),
+		MaxSteps:       config.GetAgentMaxSteps(),
 	}
 }

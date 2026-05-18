@@ -8,6 +8,9 @@ lark-cal
 *.dll
 *.so
 *.dylib
+.tmp/
+.tmp-go-build/
+test-codex.go
 
 # Test binary
 *.test

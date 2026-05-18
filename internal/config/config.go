@@ -28,10 +28,18 @@ type Config struct {
 		AckText        string `mapstructure:"ack_text"`
 		ResultMaxChars int    `mapstructure:"result_max_chars"`
 		TimeoutMinutes int    `mapstructure:"timeout_minutes"`
+		SessionDir     string `mapstructure:"session_dir"`
+		HistoryTurns   int    `mapstructure:"history_turns"`
+		MemoryDir      string `mapstructure:"memory_dir"`
+		MemoryLimit    int    `mapstructure:"memory_limit"`
+		Orchestrate    bool   `mapstructure:"orchestrate"`
+		MaxSteps       int    `mapstructure:"max_steps"`
 	} `mapstructure:"agent"`
 	Gateway struct {
-		EventLog      string `mapstructure:"event_log"`
-		AutoReplyText string `mapstructure:"auto_reply_text"`
+		EventLog            string `mapstructure:"event_log"`
+		AutoReplyText       string `mapstructure:"auto_reply_text"`
+		ScheduleDir         string `mapstructure:"schedule_dir"`
+		SchedulePollSeconds int    `mapstructure:"schedule_poll_seconds"`
 	} `mapstructure:"gateway"`
 	Webhook struct {
 		ListenAddr        string `mapstructure:"listen_addr"`
@@ -88,7 +96,15 @@ func Init() error {
 	viper.SetDefault("agent.ack_text", "收到，开始处理。")
 	viper.SetDefault("agent.result_max_chars", 1800)
 	viper.SetDefault("agent.timeout_minutes", 20)
+	viper.SetDefault("agent.session_dir", filepath.Join(cfgDir, "agent-sessions"))
+	viper.SetDefault("agent.history_turns", 6)
+	viper.SetDefault("agent.memory_dir", filepath.Join(cfgDir, "agent-memory"))
+	viper.SetDefault("agent.memory_limit", 5)
+	viper.SetDefault("agent.orchestrate", true)
+	viper.SetDefault("agent.max_steps", 3)
 	viper.SetDefault("gateway.event_log", filepath.Join(cfgDir, "gateway-events.jsonl"))
+	viper.SetDefault("gateway.schedule_dir", filepath.Join(cfgDir, "scheduled-tasks"))
+	viper.SetDefault("gateway.schedule_poll_seconds", 15)
 	viper.SetDefault("webhook.listen_addr", "0.0.0.0:8080")
 	viper.SetDefault("webhook.path", "/webhook/feishu")
 	viper.SetDefault("webhook.event_log", filepath.Join(cfgDir, "webhook-events.jsonl"))
@@ -103,8 +119,16 @@ func Init() error {
 	viper.BindEnv("agent.ack_text", "LARK_AGENT_ACK_TEXT")
 	viper.BindEnv("agent.result_max_chars", "LARK_AGENT_RESULT_MAX_CHARS")
 	viper.BindEnv("agent.timeout_minutes", "LARK_AGENT_TIMEOUT_MINUTES")
+	viper.BindEnv("agent.session_dir", "LARK_AGENT_SESSION_DIR")
+	viper.BindEnv("agent.history_turns", "LARK_AGENT_HISTORY_TURNS")
+	viper.BindEnv("agent.memory_dir", "LARK_AGENT_MEMORY_DIR")
+	viper.BindEnv("agent.memory_limit", "LARK_AGENT_MEMORY_LIMIT")
+	viper.BindEnv("agent.orchestrate", "LARK_AGENT_ORCHESTRATE")
+	viper.BindEnv("agent.max_steps", "LARK_AGENT_MAX_STEPS")
 	viper.BindEnv("gateway.event_log", "LARK_GATEWAY_EVENT_LOG")
 	viper.BindEnv("gateway.auto_reply_text", "LARK_GATEWAY_AUTO_REPLY_TEXT")
+	viper.BindEnv("gateway.schedule_dir", "LARK_GATEWAY_SCHEDULE_DIR")
+	viper.BindEnv("gateway.schedule_poll_seconds", "LARK_GATEWAY_SCHEDULE_POLL_SECONDS")
 	viper.BindEnv("webhook.listen_addr", "LARK_WEBHOOK_LISTEN")
 	viper.BindEnv("webhook.path", "LARK_WEBHOOK_PATH")
 	viper.BindEnv("webhook.verification_token", "LARK_WEBHOOK_TOKEN")
@@ -219,6 +243,67 @@ func GetAgentResultMaxChars() int {
 // GetAgentTimeoutMinutes returns the maximum runtime for a single Codex task.
 func GetAgentTimeoutMinutes() int {
 	return viper.GetInt("agent.timeout_minutes")
+}
+
+// GetAgentSessionDir returns the directory that stores per-chat agent session state.
+func GetAgentSessionDir() string {
+	path := strings.TrimSpace(viper.GetString("agent.session_dir"))
+	if path == "" {
+		return filepath.Join(cfgDir, "agent-sessions")
+	}
+	if !filepath.IsAbs(path) {
+		return filepath.Join(rootDir, path)
+	}
+	return path
+}
+
+// GetAgentHistoryTurns returns the number of recent turns included in prompt context.
+func GetAgentHistoryTurns() int {
+	return viper.GetInt("agent.history_turns")
+}
+
+// GetAgentMemoryDir returns the directory that stores cross-session agent memory.
+func GetAgentMemoryDir() string {
+	path := strings.TrimSpace(viper.GetString("agent.memory_dir"))
+	if path == "" {
+		return filepath.Join(cfgDir, "agent-memory")
+	}
+	if !filepath.IsAbs(path) {
+		return filepath.Join(rootDir, path)
+	}
+	return path
+}
+
+// GetAgentMemoryLimit returns the maximum number of retrieved memory items.
+func GetAgentMemoryLimit() int {
+	return viper.GetInt("agent.memory_limit")
+}
+
+// GetAgentOrchestrate returns whether complex requests should be decomposed into staged subtasks.
+func GetAgentOrchestrate() bool {
+	return viper.GetBool("agent.orchestrate")
+}
+
+// GetAgentMaxSteps returns the maximum number of orchestration subtasks.
+func GetAgentMaxSteps() int {
+	return viper.GetInt("agent.max_steps")
+}
+
+// GetGatewayScheduleDir returns the directory used for scheduled tasks.
+func GetGatewayScheduleDir() string {
+	path := strings.TrimSpace(viper.GetString("gateway.schedule_dir"))
+	if path == "" {
+		return filepath.Join(cfgDir, "scheduled-tasks")
+	}
+	if !filepath.IsAbs(path) {
+		return filepath.Join(rootDir, path)
+	}
+	return path
+}
+
+// GetGatewaySchedulePollSeconds returns the scheduler poll interval in seconds.
+func GetGatewaySchedulePollSeconds() int {
+	return viper.GetInt("gateway.schedule_poll_seconds")
 }
 
 // GetGatewayEventLogPath returns the JSONL path used for gateway event persistence.

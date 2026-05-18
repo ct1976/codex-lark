@@ -5,6 +5,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/yjwong/lark-cli/internal/config"
@@ -47,6 +48,8 @@ Examples:
 			AutoReplyText: gatewayAutoReplyText,
 			Agent:         gateway.DefaultAgentConfig(),
 			DesktopWorker: gatewayDesktopWorker,
+			ScheduleDir:   config.GetGatewayScheduleDir(),
+			SchedulePoll:  time.Duration(config.GetGatewaySchedulePollSeconds()) * time.Second,
 		}
 		if cfg.EventLogPath == "" {
 			cfg.EventLogPath = config.GetGatewayEventLogPath()
@@ -71,6 +74,8 @@ Examples:
 			"agent_enabled":         cfg.Agent.Enabled,
 			"agent_workspace":       cfg.Agent.Workspace,
 			"desktop_worker":        cfg.DesktopWorker,
+			"schedule_dir":          cfg.ScheduleDir,
+			"schedule_poll_seconds": int(cfg.SchedulePoll / time.Second),
 			"public_https_required": false,
 		})
 
